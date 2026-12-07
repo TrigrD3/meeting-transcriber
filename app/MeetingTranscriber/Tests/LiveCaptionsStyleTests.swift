@@ -46,9 +46,9 @@ final class LiveCaptionsStyleTests: XCTestCase {
     func testOpacityClampsOnWriteAndRead() throws {
         let defaults = try makeDefaults()
         let settings = AppSettings(defaults: defaults)
-        settings.liveCaptionsBackgroundOpacity = 0
-        XCTAssertEqual(settings.liveCaptionsBackgroundOpacity, 0.45)
-        XCTAssertEqual(defaults.double(forKey: "liveCaptionsBackgroundOpacity"), 0.45)
+        settings.liveCaptionsBackgroundOpacity = -0.5
+        XCTAssertEqual(settings.liveCaptionsBackgroundOpacity, 0)
+        XCTAssertEqual(defaults.double(forKey: "liveCaptionsBackgroundOpacity"), 0)
 
         defaults.set(7.0, forKey: "liveCaptionsBackgroundOpacity")
         XCTAssertEqual(AppSettings(defaults: defaults).liveCaptionsBackgroundOpacity, 1)
@@ -167,8 +167,23 @@ final class LiveCaptionsStyleTests: XCTestCase {
             return pixel.brightnessComponent * pixel.alphaComponent
         }
         let full = try paddingBrightness(1)
-        let faint = try paddingBrightness(LiveCaptionsStyle.backgroundOpacityRange.lowerBound)
+        let faint = try paddingBrightness(0.45)
         XCTAssertLessThan(full, faint, "full \(full), faint \(faint)")
+    }
+
+    /// At minimum opacity (0), the bar's background, material, and shadow are all transparent.
+    func testZeroOpacityMakesBackgroundTransparent() throws {
+        let bar = LiveCaptionsBar(
+            rows: [LiveCaptionsOverlay.Row(channel: .app, speaker: "A", text: "hi")],
+            backend: nil, size: .medium,
+            style: LiveCaptionsStyle(backgroundOpacity: LiveCaptionsStyle.backgroundOpacityRange.lowerBound),
+        )
+        let host = NSHostingView(rootView: bar)
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: 4)?.usingColorSpace(.sRGB))
+        XCTAssertEqual(pixel.alphaComponent, 0, accuracy: 0.01)
     }
 
     /// Each pinned theme keeps its material against the system appearance: dark text on a dark

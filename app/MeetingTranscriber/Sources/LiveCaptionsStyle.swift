@@ -86,12 +86,7 @@ struct LiveCaptionsStyle: Equatable {
     var showsEngine = true
 
     static let defaultBackgroundOpacity = 0.55
-    /// The floor only binds White on dark in light mode, the one theme on a light material: there
-    /// white text measures 3.1:1 at 0.45 (the WCAG large-text minimum is 3:1) and 2.7:1 at 0.4.
-    /// The 16 pt small preset is not large text and wants 4.5:1, which even the shipped 0.55
-    /// (4.2:1) misses. Every other theme and mode is above 14:1 at any allowed opacity.
-    /// Measured rendered over a blank backdrop.
-    static let backgroundOpacityRange: ClosedRange<Double> = 0.45 ... 1
+    static let backgroundOpacityRange: ClosedRange<Double> = 0 ... 1
 
     /// A NaN (only a hand-edited plist holds one) would survive `min`/`max` and draw no backing.
     static func clampedOpacity(_ value: Double) -> Double {

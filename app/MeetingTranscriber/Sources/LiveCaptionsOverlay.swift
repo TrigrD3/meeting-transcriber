@@ -168,11 +168,17 @@ struct LiveCaptionsBar: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 14)
         .background(style.theme.backing.opacity(style.backgroundOpacity), in: shape)
-        .background(.ultraThinMaterial, in: shape)
+        .background {
+            if style.backgroundOpacity > 0 {
+                shape
+                    .fill(.ultraThinMaterial)
+                    .opacity(style.backgroundOpacity)
+            }
+        }
         .transformEnvironment(\.colorScheme) { scheme in
             if let pinned = style.theme.pinnedColorScheme { scheme = pinned }
         }
-        .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 4)
+        .shadow(color: .black.opacity(0.25 * style.backgroundOpacity), radius: 12, x: 0, y: 4)
     }
 
     private func row(speaker: String, text: String) -> some View {
