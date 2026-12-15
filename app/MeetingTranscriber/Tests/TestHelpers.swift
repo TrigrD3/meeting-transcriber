@@ -430,6 +430,10 @@ class MockEngine: TranscribingEngine {
     var throwingPathSuffixes: Set<String> = []
     /// Paths on which a model fails to load (engine-wide); others transcribe.
     var modelFailurePathSuffixes: Set<String> = []
+    /// Configurable so a test can reach `DualTrackViability.neither` (both
+    /// tracks under the floor), which the protocol default of 1 makes
+    /// unreachable (#46 review).
+    var minimumAudioFrames: Int = 1
 
     func loadModel() {
         modelState = .loaded

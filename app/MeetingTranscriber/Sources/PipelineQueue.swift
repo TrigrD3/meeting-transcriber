@@ -237,11 +237,12 @@ class PipelineQueue {
         )
     }
 
-    /// Cached batch FluidVAD — reused across queued jobs. EngineController
+    /// Cached batch VAD — reused across queued jobs. EngineController
     /// releases it at idle when `unloadModelsWhenIdle` is enabled.
-    /// Internal (not private) because `preprocessWithVAD` in
-    /// PipelineQueue+Stages.swift reads and writes it.
-    var vad: FluidVAD?
+    /// Internal (not private) because `preprocessWithVAD` and
+    /// `vadDetectsSpeech` in PipelineQueue+Stages.swift read and write it.
+    /// `BatchVADing` so a test can inject a VAD that fails (#46 review).
+    var vad: (any BatchVADing)?
 
     /// Internal setter (not `private(set)`) because `processNext` in
     /// PipelineQueue+Stages.swift clears this flag across the file boundary.

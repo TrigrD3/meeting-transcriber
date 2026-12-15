@@ -12,6 +12,16 @@ struct VADConfig {
     let threshold: Float
 }
 
+/// The batch voice-activity surface `PipelineQueue` uses. `FluidVAD` is the
+/// production implementation and `final`, so the queue holds this protocol to
+/// let a test inject a VAD that fails (#46 review: the per-track check must
+/// fail open, which needs a VAD that throws).
+protocol BatchVADing: Sendable {
+    func detectSpeech(samples: [Float]) async throws -> VadSegmentMap
+}
+
+extension FluidVAD: BatchVADing {}
+
 // MARK: - SpeechRegion
 
 /// A contiguous region of detected speech.
