@@ -103,6 +103,20 @@ final class VoiceEnrollmentViewTests: XCTestCase { // swiftlint:disable:this bal
         XCTAssertTrue(hasCount, "Naming body should show speaker count")
     }
 
+    func testRendersNamingBodySingularForOneSpeaker() throws {
+        let diar = DiarizationResult(
+            segments: [.init(start: 0, end: 5, speaker: "SPEAKER_00")],
+            speakingTimes: ["SPEAKER_00": 5],
+            autoNames: [:],
+            embeddings: ["SPEAKER_00": [1, 0, 0]],
+        )
+        let payload = makeNamingPayload(diarization: diar)
+        let body = try makeView(initialStage: .naming(payload)).inspect()
+        let texts = body.findAll(ViewType.Text.self)
+        let hasSingular = texts.contains { (try? $0.string())?.contains("Found 1 speaker in") == true }
+        XCTAssertTrue(hasSingular, "a single speaker should read \"Found 1 speaker in\", not \"Found 1 speakers in\"")
+    }
+
     // MARK: - Render: done
 
     func testRendersDoneBodyWithMultipleSpeakers() throws {

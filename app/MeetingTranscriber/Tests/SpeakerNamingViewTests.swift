@@ -578,6 +578,25 @@ final class SpeakerNamingViewTests: XCTestCase { // swiftlint:disable:this type_
         XCTAssertEqual(SpeakerNamingView.rerunCountRange(for: .nemotron), 1 ... 8)
     }
 
+    func testRerunCountLabelIsSingularForOneSpeaker() {
+        XCTAssertEqual(SpeakerNamingView.rerunCountLabel(1), "1 speaker")
+        XCTAssertEqual(SpeakerNamingView.rerunCountLabel(2), "2 speakers")
+    }
+
+    /// The helper alone is pinned above; this renders the real Stepper at the
+    /// count-1 seed, so the label the dialog shows must come from
+    /// `rerunCountLabel` and not from a hardcoded plural at the call site
+    /// (the wiring issue #40 fixed). A `@State` write from the test could not
+    /// be read back (docs/architecture/gui-testing.md rung 2), hence the seed.
+    func testRerunStepperLabelIsSingularForOneSpeaker() throws {
+        let sut = SpeakerNamingView(data: makeData(), gracePeriod: 0, rerunCountSeed: 1) { _ in }
+        let label = try sut.inspect()
+            .find(viewWithAccessibilityIdentifier: A11yID.rerunStepper)
+            .find(ViewType.Stepper.self)
+            .labelView().text().string()
+        XCTAssertEqual(label, "1 speaker", "the re-run stepper said \"1 speakers\" for one speaker")
+    }
+
     func testClampCountClampsValueAboveNemotronCap() {
         XCTAssertEqual(SpeakerNamingView.clampCount(8, for: .nemotron), 8)
         XCTAssertEqual(SpeakerNamingView.clampCount(10, for: .nemotron), 8)

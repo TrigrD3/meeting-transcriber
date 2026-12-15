@@ -64,6 +64,11 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         pendingJobCount: Int = 1,
         gracePeriod: TimeInterval = Self.defaultKeyboardGracePeriod,
         onDismissRequest: (() -> Void)? = nil,
+        // Test seam, like `sampleLoader`: seeds the re-run stepper's initial
+        // count instead of the `max(2, speakers + 1)` heuristic, so a
+        // ViewInspector test can render the count-1 label. Production
+        // callers leave it nil.
+        rerunCountSeed: Int? = nil,
         onComplete: @escaping (PipelineQueue.SpeakerNamingResult) -> Void,
     ) {
         // Labelled on purpose: a trailing closure would be ambiguous between
@@ -72,6 +77,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
             data: data, knownSpeakerNames: knownSpeakerNames,
             currentDiarizerMode: currentDiarizerMode, pendingJobCount: pendingJobCount,
             gracePeriod: gracePeriod, onDismissRequest: onDismissRequest,
+            rerunCountSeed: rerunCountSeed,
             // swiftlint:disable:next trailing_closure
             onAnswer: { result in
                 onComplete(result)
@@ -110,6 +116,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         pendingJobCount: Int,
         gracePeriod: TimeInterval,
         onDismissRequest: (() -> Void)?,
+        rerunCountSeed: Int? = nil,
         onAnswer: @escaping (PipelineQueue.SpeakerNamingResult) -> String?,
     ) {
         self.data = data
@@ -130,7 +137,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         )
         let initialMode = currentDiarizerMode ?? .offline
         _rerunMode = State(initialValue: initialMode)
-        let initialCount = max(2, speakerList.count + 1)
+        let initialCount = rerunCountSeed ?? max(2, speakerList.count + 1)
         _rerunCount = State(initialValue: Self.clampCount(initialCount, for: initialMode))
         // Initialize the grace-period gate to "active" when the period is positive
         // so the buttons start disabled. When tests pass gracePeriod = 0 the gate
@@ -150,6 +157,12 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
     /// Re-run Stepper range for the given mode.
     static func rerunCountRange(for mode: DiarizerMode) -> ClosedRange<Int> {
         1 ... mode.speakerCap
+    }
+
+    /// The re-run Stepper's label. Pure so tests can pin it without
+    /// instantiating the view, like `rerunCountRange`.
+    static func rerunCountLabel(_ count: Int) -> String {
+        "\(count) speaker\(count == 1 ? "" : "s")"
     }
 
     /// Cap hint under the re-run controls. A dual-source job diarizes the app
@@ -219,7 +232,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
                     rerunModePicker
                 }
                 Stepper(
-                    "\(rerunCount) speakers", value: $rerunCount,
+                    Self.rerunCountLabel(rerunCount), value: $rerunCount,
                     in: Self.rerunCountRange(for: rerunMode),
                 )
                 .font(.caption)

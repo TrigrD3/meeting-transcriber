@@ -4,6 +4,58 @@ import XCTest
 
 @MainActor
 final class OutputSettingsViewTests: XCTestCase {
+    // MARK: - OutputSettingsLogic.connectedModelsLabel
+
+    func testConnectedModelsLabelIsSingularForOneModel() {
+        XCTAssertEqual(
+            OutputSettingsLogic.connectedModelsLabel(1), "Connected (1 model)",
+            "the AI Provider row said \"1 models\" for a single model (issue #40)",
+        )
+        XCTAssertEqual(
+            OutputSettingsLogic.connectedModelsLabel(2), "Connected (2 models)",
+        )
+    }
+
+    /// The helper alone is pinned above; this drives the real connection test
+    /// through a stubbed `/models` that answers with one model, so the status
+    /// the view renders must come from `connectedModelsLabel` and not from a
+    /// hardcoded plural at the call site (the wiring issue #40 fixed).
+    func testConnectionStatusIsSingularForOneModel() async throws {
+        let settings = AppSettings(defaults: makeIsolatedDefaults())
+        settings.protocolProvider = .openAICompatible
+        settings.openAIEndpoint = "https://models.test/v1"
+        let modelsURL = try XCTUnwrap(URL(string: "https://models.test/v1/models"))
+        let modelsResponse = try XCTUnwrap(
+            HTTPURLResponse(url: modelsURL, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil),
+        )
+        MockURLProtocol.handler = { _ in
+            (modelsResponse, Data(#"{"data":[{"id":"only-model"}]}"#.utf8))
+        }
+        // The view tests its connection over `URLSession.shared`, which
+        // consults the registered protocol classes.
+        URLProtocol.registerClass(MockURLProtocol.self)
+        defer {
+            MockURLProtocol.handler = nil
+            URLProtocol.unregisterClass(MockURLProtocol.self)
+        }
+
+        let view = OutputSettingsView(settings: settings)
+        view.testConnection()
+
+        var statuses: [String] = []
+        for _ in 0 ..< 100 {
+            statuses = (try? view.inspect().findAll(ViewType.Label.self).compactMap { label in
+                try? label.title().text().string()
+            }) ?? []
+            if statuses.contains("Connected (1 model)") { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(
+            statuses.contains("Connected (1 model)"),
+            "a single model should render \"Connected (1 model)\", got \(statuses)",
+        )
+    }
+
     // MARK: - OutputSettingsLogic.displayPath
 
     func testDisplayPathAbbreviatesHomePrefix() {

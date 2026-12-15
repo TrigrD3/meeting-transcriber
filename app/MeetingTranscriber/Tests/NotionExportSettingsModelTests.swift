@@ -22,6 +22,22 @@ final class NotionExportSettingsModelTests: XCTestCase {
         XCTAssertEqual(settings.notionDatabaseID, StubNotionSettingsClient.databaseID)
     }
 
+    func testConnectionStatusIsSingularForOneDatabase() async {
+        let (_, client, model) = makeModel()
+        client.databases = [NotionDatabaseItem(id: StubNotionSettingsClient.databaseID, title: "Meeting Transcriber")]
+
+        await model.refresh()
+
+        guard case let .success(message) = model.notionStatusResult else {
+            XCTFail("Expected a connection status, got \(String(describing: model.notionStatusResult))")
+            return
+        }
+        XCTAssertEqual(
+            message, "Connected to Notion in workspace \"Test Workspace\" (1 database found)",
+            "a single shared database read \"(1 databases found)\" (issue #40)",
+        )
+    }
+
     func testRefreshDoesNotSuggestADatabaseBySubstring() async {
         let (settings, client, model) = makeModel()
         client.databases = [NotionDatabaseItem(id: StubNotionSettingsClient.databaseID, title: "Meeting Transcriber old backup")]

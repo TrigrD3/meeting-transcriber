@@ -113,9 +113,12 @@ struct VoiceEnrollmentView: View {
 
     private func namingBody(payload: NamingPayload) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Found \(payload.speakerCount) speakers in \(payload.url.lastPathComponent)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(
+                "Found \(payload.speakerCount) speaker\(payload.speakerCount == 1 ? "" : "s") "
+                    + "in \(payload.url.lastPathComponent)",
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
             SpeakerNamingView(
                 data: payload.namingData,
