@@ -404,7 +404,7 @@ struct TranscriptionSettingsView: View {
             + "\"Verbose Diagnostic Logging\" in Advanced to see "
             + "partials + finals in Console.app (subsystem "
             + "com.meetingtranscriber, category LiveTranscription). "
-            + "Engine changes take effect on the next recording — switching mid-recording is not supported."
+            + "Engine changes take effect on the next recording or file import — switching mid-recording is not supported."
     }
 
     private var activeEngine: any TranscribingEngine {
