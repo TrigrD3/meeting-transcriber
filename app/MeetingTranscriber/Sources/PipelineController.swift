@@ -129,6 +129,14 @@ final class PipelineController {
     /// of folder can be noticed without resolving the bookmark again.
     @ObservationIgnored private var queueBuiltFromBookmark: Data?
 
+    /// The engine setting the current queue was built from. The queue runs the
+    /// engine the provider named at build time, and in the app the provider
+    /// follows this setting, so a difference means the queue still runs an
+    /// engine the switch replaced. Compared by setting, not by asking the
+    /// provider: a provider may name a fresh instance per call (the tests do),
+    /// which would read as a change on every evaluation.
+    @ObservationIgnored private var queueBuiltFromEngine: TranscriptionEngineSetting?
+
     /// The queue `rebuild()` last installed, the only one a folder change may
     /// replace: a queue the controller did not build (a test's, with mock
     /// engines and its own logs) is left alone, as `ensureQueue()` leaves it.
@@ -171,7 +179,7 @@ final class PipelineController {
     /// stored-property init.
     func activate(engineProvider: @escaping () -> (any TranscribingEngine)?) {
         self.engineProvider = engineProvider
-        observeOutputFolder()
+        observeDeferredRebuilds()
         startRecordingRetention()
         compactionLaunch = startRecordingCompaction()
     }
@@ -199,14 +207,20 @@ final class PipelineController {
     /// would pick that job up from the snapshot and run it a second time.
     ///
     /// So the queue is replaced only when every job it holds is finished. Note
-    /// this defers queue-captured settings (engine choice, diarization, VAD,
-    /// numSpeakers) to the next idle watch-start rather than refreshing them
-    /// automatically; live engine language/vocabulary still sync separately onto
-    /// the shared engine instances meanwhile. The output folder is the
-    /// exception, see `rebuildIfOutputFolderChanged()`.
+    /// this defers queue-captured settings (diarization, VAD, numSpeakers) to
+    /// the next idle watch-start rather than refreshing them automatically;
+    /// live engine language/vocabulary still sync separately onto the shared
+    /// engine instances meanwhile. An engine switch and the output folder are
+    /// the exceptions: a switch rebuilds at the next `ensureQueue()` call (the
+    /// manual-recording and file-enqueue paths), and either change rebuilds
+    /// again from `observeDeferredRebuilds()` when the queue goes idle, so a
+    /// switch that found the queue busy is not lost; see
+    /// `rebuildIfDeferredInputsChanged()`.
     ///
     /// `recoversStagedRecordings: false` skips the staging-folder recovery; the
-    /// reason is at its one caller, `rebuildIfOutputFolderChanged()`.
+    /// reason is at its callers that can run mid-recording,
+    /// `rebuildIfDeferredInputsChanged()` and the engine-switch branch of
+    /// `ensureQueue()`.
     func rebuild(recoversStagedRecordings: Bool = true) {
         guard canReplaceQueue else {
             logger.info("Skipping queue rebuild: a job is unfinished or awaiting speaker naming")
@@ -238,6 +252,7 @@ final class PipelineController {
         // dropped cannot advance it; see
         // `testAQueueBuiltWithoutBeingInstalledDoesNotDisarmTheFolderChange`.
         queueBuiltFromBookmark = settings.customOutputDirBookmark
+        queueBuiltFromEngine = settings.transcriptionEngine
         builtQueue = built
         onQueueReplaced?(queue)
         Task { [weak self] in await self?.sweepRetainedRecordings() }
@@ -256,47 +271,58 @@ final class PipelineController {
             && queue.canHandOverNotionExports(builtHere: queueWasBuiltHere)
     }
 
-    /// Rebuild the queue when the output folder has changed since it was built,
-    /// as soon as it holds no unfinished work.
+    /// Rebuild the queue when a deferred input has changed since it was built —
+    /// the output folder or the selected engine — as soon as it holds no
+    /// unfinished work.
     ///
     /// A queue writes into the folder it was built with and holds that folder's
     /// security scope for its lifetime, so without this every import and
     /// recording would keep landing in the old folder while Settings shows the
-    /// new one. A job already running finishes where it started; the rebuild
-    /// waits for it (`observeOutputFolder` re-checks on every job change).
-    /// Compared by bookmark data, not by resolving it: the check runs on every
-    /// job change, and a resolution can touch a slow volume.
-    func rebuildIfOutputFolderChanged() {
-        guard queueWasBuiltHere,
-              settings.customOutputDirBookmark != queueBuiltFromBookmark,
-              canReplaceQueue
+    /// new one; an engine switch likewise has to reach the recording, import or
+    /// upload whose `ensureQueue()` found the queue busy or parked for naming.
+    /// A job already running finishes where it started; the rebuild waits for
+    /// it (`observeDeferredRebuilds` re-checks on every job change). Compared
+    /// by bookmark data and engine setting, not by resolving the folder or
+    /// asking the provider: the check runs on every job change, a resolution
+    /// can touch a slow volume, and a provider may name a fresh instance per
+    /// call.
+    func rebuildIfDeferredInputsChanged() {
+        guard queueWasBuiltHere, canReplaceQueue,
+              settings.customOutputDirBookmark != queueBuiltFromBookmark
+              || settings.transcriptionEngine != queueBuiltFromEngine
         else { return }
-        logger.info("Output folder changed, rebuilding the pipeline queue")
+        logger.info("Output folder or engine changed, rebuilding the pipeline queue")
         // Without the staging recovery: unlike a launch or a watch start, a
-        // folder change can come mid-recording, and the recovery tells a
-        // crashed recording from a live one only by how recently its files were
-        // written, so a track that has been silent for half a minute would be
-        // re-mixed or deleted underneath its writer. The recovery exists for
-        // what an earlier process left behind, and the next watch start runs
-        // it again.
+        // folder or engine change can come mid-recording, and the recovery
+        // tells a crashed recording from a live one only by how recently its
+        // files were written, so a track that has been silent for half a
+        // minute would be re-mixed or deleted underneath its writer. The
+        // recovery exists for what an earlier process left behind, and the
+        // next watch start runs it again.
         rebuild(recoversStagedRecordings: false)
     }
 
-    /// Re-check `rebuildIfOutputFolderChanged()` whenever the chosen folder
-    /// changes, and, while a change is still waiting for the queue to finish,
-    /// whenever the queue's jobs or processing flag change.
-    /// `withObservationTracking` fires once, so each firing re-arms.
-    private func observeOutputFolder() {
+    /// Re-check `rebuildIfDeferredInputsChanged()` whenever the chosen folder
+    /// or the engine setting changes, and, while a change is still waiting for
+    /// the queue to finish, whenever the queue's jobs or processing flag
+    /// change. `withObservationTracking` fires once, so each firing re-arms.
+    private func observeDeferredRebuilds() {
         withObservationTracking {
             let pending = settings.customOutputDirBookmark != queueBuiltFromBookmark
+                || queueWasBuiltHere && settings.transcriptionEngine != queueBuiltFromEngine
             if pending {
                 _ = queue.isProcessing
                 _ = queue.jobs
             }
+            // Read even when nothing is pending, so changing the engine
+            // setting re-fires on its own: the queue must be rebuilt on the
+            // switch itself, not only when the next enqueue happens to call
+            // `ensureQueue()`.
+            _ = settings.transcriptionEngine
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.rebuildIfOutputFolderChanged()
-                self?.observeOutputFolder()
+                self?.rebuildIfDeferredInputsChanged()
+                self?.observeDeferredRebuilds()
             }
         }
     }
@@ -316,12 +342,18 @@ final class PipelineController {
         }
     #endif
 
-    /// Rebuild only when the queue isn't already wired to an engine. The
-    /// manual-recording + file-enqueue paths call this so an already-configured
-    /// queue (e.g. one a test injected) isn't replaced.
+    /// Rebuild when the queue holds no engine, or when one this controller
+    /// built still runs an engine the provider has since replaced: an engine
+    /// switch in Settings must reach the next import, not wait for the next
+    /// watch start. A configured queue the controller was given (e.g. one a
+    /// test injected) is still not replaced. Only the engine-less build runs
+    /// the staging recovery: this path can arrive mid-recording, and the
+    /// recovery would tell a live track that has been silent for half a
+    /// minute for a crashed one — the same reason
+    /// `rebuildIfDeferredInputsChanged()` skips it.
     func ensureQueue() {
-        guard queue.engine == nil else { return }
-        rebuild()
+        guard queue.engine == nil || (queueWasBuiltHere && queue.engine !== engineProvider?()) else { return }
+        rebuild(recoversStagedRecordings: queue.engine == nil)
     }
 
     /// A `PipelineQueue` wired to the active engine, the diarization and
