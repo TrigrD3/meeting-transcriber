@@ -235,7 +235,7 @@ final class PipelineControllerLaunchRestoreTests: XCTestCase {
     /// disk keeps `.generatingProtocol`, so a quit straight after the launch
     /// does not turn the protocol-only resume into a full run. A second
     /// controller over the same folder still reads the interrupted state.
-    func testVisibilityRestoreLeavesTheSavedStateOnDisk() throws {
+    func testVisibilityRestoreLeavesTheSavedStateOnDisk() async throws {
         var job = makeSavedJob(state: .generatingProtocol)
         job.namingSlug = "in_notes"
         // A finished transcript beside the job: with the state on disk read
@@ -250,6 +250,9 @@ final class PipelineControllerLaunchRestoreTests: XCTestCase {
         first.restoreSavedJobsAtLaunch()
 
         XCTAssertEqual(first.queue.jobs.first?.state, .waiting, "the menu reset still happens")
+        // The writes are asynchronous: without the flush a queued write could
+        // pass the disk check below on its own.
+        await first.awaitSnapshotFlushes()
         let onDisk = try XCTUnwrap(PipelineSnapshot.load(from: tmpDir))
         XCTAssertEqual(onDisk.first?.state, .generatingProtocol, "the file keeps the state the quit wrote")
 
@@ -271,5 +274,87 @@ final class PipelineControllerLaunchRestoreTests: XCTestCase {
 
         XCTAssertNotNil(controller.queue.engine)
         XCTAssertTrue(controller.queue.jobs.isEmpty)
+    }
+
+    /// The marking survives any save until the user resumes: what the menu's
+    /// Dismiss does to another job — and what the completed-job removal timer
+    /// ends in — saves the snapshot with no user action on the parked job, and
+    /// the file must still say `.generatingProtocol` afterwards, so the next
+    /// launch reads the protocol-only resume instead of a full run (the reset
+    /// to `.waiting` is the menu's reading and must not reach the disk).
+    func testParkedJobsSavedStateSurvivesAnySaveUntilTheUserResumesIt() async throws {
+        var interrupted = makeSavedJob(state: .generatingProtocol)
+        interrupted.namingSlug = "in_notes"
+        let transcript = tmpDir.appendingPathComponent("parked.md")
+        try "draft".write(to: transcript, atomically: true, encoding: .utf8)
+        interrupted.transcriptPath = transcript
+        let failed = makeSavedJob(state: .error, error: "Zero-byte wav")
+        try saveSnapshot([interrupted, failed])
+        let first = try makeLaunchedController(MockEngine())
+
+        first.restoreSavedJobsAtLaunch()
+
+        first.queue.removeJob(id: failed.id)
+        await first.awaitSnapshotFlushes()
+        let onDisk = try XCTUnwrap(PipelineSnapshot.load(from: tmpDir))
+        XCTAssertEqual(
+            onDisk.first { $0.id == interrupted.id }?.state, .generatingProtocol,
+            "the save writes the parked job's saved state, not the menu's reset",
+        )
+
+        let second = try makeLaunchedController(MockEngine())
+        second.restoreSavedJobsAtLaunch()
+
+        XCTAssertEqual(second.queue.protocolResumeDispositions[interrupted.id], .resumeProtocolOnly)
+    }
+
+    /// The restore's own transitions stay in memory: a naming job whose naming
+    /// data is gone is marked `.done` through the normal transition, which
+    /// saves — the held span keeps the file at the state the quit wrote. Pins
+    /// `suppressesSnapshotWrites`: forcing it false rewrites the file and this
+    /// goes red.
+    func testVisibilityRestoreHoldsBackItsOwnTransitions() async throws {
+        var job = makeSavedJob(state: .speakerNamingPending)
+        job.namingSlug = "lost_data"
+        try saveSnapshot([job])
+        let controller = try makeLaunchedController(MockEngine())
+
+        controller.restoreSavedJobsAtLaunch()
+
+        XCTAssertEqual(controller.queue.jobs.first?.state, .done, "the transition still happens in memory")
+        await controller.awaitSnapshotFlushes()
+        let onDisk = try XCTUnwrap(PipelineSnapshot.load(from: tmpDir))
+        XCTAssertEqual(onDisk.first?.state, .speakerNamingPending)
+    }
+
+    /// The deferred staging recovery also runs for the paths that keep the
+    /// restored queue through `ensureQueue()`: an import reaches
+    /// `ensureQueue()` with the queue already wired, and before this ran there
+    /// the recovery only ever ran at a watch start.
+    func testFirstImportAfterLaunchRestoreRunsTheDeferredStagingRecovery() throws {
+        let mix = tmpDir.appendingPathComponent("imported_meeting.wav")
+        try FileManager.default.copyItem(at: fixtureURL(), to: mix)
+        try saveSnapshot([makeSavedJob(state: .waiting, mixPath: mix)])
+        let settings = try makeSettings()
+        settings.diarize = false
+        settings.protocolProvider = .none
+        var recoveries = 0
+        var environment = IsolatedQueueEnvironment.make(logDir: tmpDir)
+        environment.recoverStagedRecordings = { _ in recoveries += 1 }
+        let controller = PipelineController(
+            settings: settings,
+            notifier: RecordingNotifier(),
+            queueEnvironment: environment,
+        )
+        controller.activate { MockEngine() }
+
+        controller.restoreSavedJobsAtLaunch()
+        XCTAssertEqual(recoveries, 0, "the launch restore recovers no staging")
+
+        controller.enqueueFiles([mix])
+        XCTAssertEqual(recoveries, 1, "the first import runs the recovery the restore deferred")
+
+        controller.enqueueFiles([mix])
+        XCTAssertEqual(recoveries, 1, "and only once")
     }
 }

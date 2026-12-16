@@ -72,7 +72,13 @@ class PipelineQueue {
     /// the quit wrote. A launch that resumed nothing must not rewrite a job
     /// saved mid-run as `.waiting`, or the next launch would run it in full
     /// although the user never acted on this one.
-    var suppressesSnapshotWrites = false
+    private(set) var suppressesSnapshotWrites = false
+
+    /// The one setter of `suppressesSnapshotWrites`, kept in this file so the
+    /// flag stays owned by the snapshot writing: the visibility-only restore
+    /// in `PipelineQueue+Recovery.swift` opens and closes the span around its
+    /// whole `loadSnapshot`.
+    func holdSnapshotWrites(_ held: Bool) { suppressesSnapshotWrites = held }
 
     /// Set by a `resumesWork: false` restore in place of running
     /// `cleanupStalePending()`: accepting a stale meeting's auto-names starts
@@ -80,7 +86,17 @@ class PipelineQueue {
     /// the queue, not to the launch (issue #51). Consumed by the next
     /// `triggerProcessing()`, ahead of its guards, so the cleanup also runs
     /// when the queue holds no processable job.
-    var deferredStaleNamingCleanup = false
+    private(set) var deferredStaleNamingCleanup = false
+
+    /// The states a visibility-only restore (issue #51) reset to `.waiting`
+    /// for the menu, per job. Every `saveSnapshot()` writes them back, so a
+    /// save that comes with no user action on the job — the completed-job
+    /// removal timer, a Dismiss on another job — cannot overwrite the state
+    /// the quit left with the menu's reading of it. An entry drops when its
+    /// job leaves `.waiting` (the run started; the live transitions take
+    /// over) or is removed. Set only by `loadSnapshot` of a `resumesWork:
+    /// false` restore (PipelineQueue+Recovery.swift).
+    var restoredInterruptedStates: [UUID: JobState] = [:]
 
     // Dependencies for processing
     let engine: (any TranscribingEngine)?
@@ -1402,7 +1418,28 @@ class PipelineQueue {
             return
         }
         ensureLogDir()
-        PipelineSnapshotStore.save(jobs, to: logDir, using: snapshotWriter)
+        PipelineSnapshotStore.save(jobsWithRestoredStates(), to: logDir, using: snapshotWriter)
+    }
+
+    /// `jobs` with the states a visibility-only restore (issue #51) reset to
+    /// `.waiting` put back: the file keeps the state the quit wrote until the
+    /// job is picked up. An entry drops when its job left `.waiting` — the
+    /// run started, and the live transitions write from there on — or is
+    /// gone with the job.
+    private func jobsWithRestoredStates() -> [PipelineJob] {
+        guard !restoredInterruptedStates.isEmpty else { return jobs }
+        let parkedIDs = Set(
+            restoredInterruptedStates.keys.filter { id in
+                jobs.contains { $0.id == id && $0.state == .waiting }
+            },
+        )
+        restoredInterruptedStates = restoredInterruptedStates.filter { parkedIDs.contains($0.key) }
+        return jobs.map { job in
+            guard let interrupted = restoredInterruptedStates[job.id] else { return job }
+            var saved = job
+            saved.state = interrupted
+            return saved
+        }
     }
 
     /// Set by `PipelineController.rebuild()` on the queue it replaced. Its

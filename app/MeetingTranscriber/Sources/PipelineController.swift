@@ -138,9 +138,10 @@ final class PipelineController {
     /// staging recovery (issue #51): after that restore `ensureQueue()`
     /// no-ops on the built queue, and a watch start's `rebuild()` is skipped
     /// while a saved job waits, so the recovery (crash re-mix, header repair,
-    /// orphan scan) would never run. It waits for the first watch start,
-    /// which runs it before triggering the queue; any `rebuild()` that does
-    /// run the recovery clears it.
+    /// orphan scan) would never run. It waits for the first user action that
+    /// reaches the queue — a watch start or any `ensureQueue()` path
+    /// (import, upload, notes generation, manual recording) runs it; any
+    /// `rebuild()` that does run the recovery clears it.
     @ObservationIgnored private var deferredStagingRecovery = false
 
     /// Source of the currently-active engine. Set by `activate`; nil before
@@ -332,7 +333,15 @@ final class PipelineController {
     /// manual-recording + file-enqueue paths call this so an already-configured
     /// queue (e.g. one a test injected) isn't replaced.
     func ensureQueue() {
-        guard queue.engine == nil else { return }
+        guard queue.engine == nil else {
+            // A queue the launch restore built (issue #51) never ran the
+            // staging recovery: the first user action reaching here runs what
+            // the restore deferred, as a watch start does. Safe mid-recording:
+            // every age guard in the recovery measures back from its request,
+            // so the live recorder's files are not eligible for it.
+            runDeferredStagingRecovery()
+            return
+        }
         rebuild()
     }
 
@@ -368,11 +377,17 @@ final class PipelineController {
     /// enqueued at the stop.
     func startWatching() {
         rebuild()
-        if deferredStagingRecovery {
-            deferredStagingRecovery = false
-            queueEnvironment.recoverStagedRecordings?(queue)
-        }
+        runDeferredStagingRecovery()
         queue.triggerProcessing()
+    }
+
+    /// Runs the staging recovery a launch restore deferred (issue #51), once:
+    /// `rebuild()` consumes the flag itself whenever it runs the recovery, so
+    /// this only covers the paths that keep the restored queue.
+    private func runDeferredStagingRecovery() {
+        guard deferredStagingRecovery else { return }
+        deferredStagingRecovery = false
+        queueEnvironment.recoverStagedRecordings?(queue)
     }
 
     /// A `PipelineQueue` wired to the active engine, the diarization and
