@@ -336,9 +336,13 @@ final class PipelineController {
         guard queue.engine == nil else {
             // A queue the launch restore built (issue #51) never ran the
             // staging recovery: the first user action reaching here runs what
-            // the restore deferred, as a watch start does. Safe mid-recording:
-            // every age guard in the recovery measures back from its request,
-            // so the live recorder's files are not eligible for it.
+            // the restore deferred, as a watch start does. An import can
+            // arrive mid-recording, and the recovery is safe there because
+            // the deferred flag is always used up before any recording
+            // starts: every recording begins behind a path that consumes it
+            // first (`startWatching()`, or the manual-recording `ensureQueue()`
+            // before its recorder starts), so while a recording runs the flag
+            // is already consumed and this early-out runs nothing.
             runDeferredStagingRecovery()
             return
         }
