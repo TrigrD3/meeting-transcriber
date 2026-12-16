@@ -176,7 +176,10 @@ final class NotionExportSettingsModel: ObservableObject {
             lastConnectionRefresh = Date()
             if !silent {
                 let workspace = bot?.workspaceName.map { " in workspace \"\($0)\"" } ?? ""
-                notionStatusResult = .success("Connected to Notion\(workspace) (\(availableDatabases.count) databases found)")
+                let databasePhrase = availableDatabases.count == 1
+                    ? "1 database found"
+                    : "\(availableDatabases.count) databases found"
+                notionStatusResult = .success("Connected to Notion\(workspace) (\(databasePhrase))")
             }
             // Programmatic picker updates have no onChange handler, so each
             // refresh checks the selected database exactly once.

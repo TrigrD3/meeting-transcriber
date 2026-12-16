@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 /// Pure derivations used by `OutputSettingsView`. Extracted so the wrapping
@@ -35,6 +36,13 @@ enum OutputSettingsLogic {
         status.unavailableReason.map { "FLAC cannot be written on this Mac (\($0)), so recordings stay WAV." }
     }
 
+    /// The AI Provider connection status once `/models` answered, with the
+    /// model count pluralized. The empty case is the caller's: zero models
+    /// reads "Connected" with no count at all.
+    static func connectedModelsLabel(_ count: Int) -> String {
+        count == 1 ? "Connected (1 model)" : "Connected (\(count) models)"
+    }
+
     /// The retention period as the Settings row shows it. Zero is spelled out,
     /// since "0 days" alone reads like "never".
     static func retentionDaysLabel(_ days: Int) -> String {
@@ -51,6 +59,16 @@ enum ConnectionTestResult {
     case failure(String)
 }
 
+/// The connection test's outcome in a reference holder. The test's write runs
+/// in a `Task` that captured a copy of the view, and a `@State` value write
+/// lands in that copy only — but the object a `@State` holds is shared, so
+/// the rendered status is the status the write made (the
+/// `SpeakerNamingRowState` pattern; docs/architecture/gui-testing.md rung 2).
+@Observable
+final class OutputConnectionTestState {
+    var result: ConnectionTestResult?
+}
+
 struct OutputSettingsView: View {
     @Bindable var settings: AppSettings
 
@@ -58,7 +76,11 @@ struct OutputSettingsView: View {
         @State private var claudeBinaries: [String] = ["claude"]
     #endif
     @State private var testingConnection = false
-    @State private var connectionTestResult: ConnectionTestResult?
+    /// Seeded in `init` with an explicit `State(initialValue:)`: a default
+    /// `@State` initializer is a thunk that makes a fresh object on every
+    /// read while the view is not installed (the `rows` pattern in
+    /// `SpeakerNamingView`), which would hide the test's write.
+    @State private var connectionTestState: OutputConnectionTestState
     @State private var availableModels: [String] = []
     @State private var didAttemptConnectionTest = false
     /// What the Meeting Notes Templates section shows, over the templates
@@ -98,6 +120,7 @@ struct OutputSettingsView: View {
         // Built once, by `StateObject`; see `ProtocolTemplatesModelHolder`.
         _templates = StateObject(wrappedValue: ProtocolTemplatesModelHolder(store: templateStore, settings: settings))
         _apiKeyDrafts = StateObject(wrappedValue: apiKeyDrafts() ?? ProtocolAPIKeyDrafts(settings: settings))
+        _connectionTestState = State(initialValue: OutputConnectionTestState())
     }
 
     var body: some View {
@@ -375,7 +398,7 @@ struct OutputSettingsView: View {
                 Text("Checking\u{2026}")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if let result = connectionTestResult {
+            } else if let result = connectionTestState.result {
                 switch result {
                 case let .success(msg):
                     Label(msg, systemImage: "checkmark.circle.fill")
@@ -400,14 +423,14 @@ struct OutputSettingsView: View {
         change()
         apiKeyDrafts.reloadOpenAI(from: settings)
         availableModels = []
-        connectionTestResult = nil
+        connectionTestState.result = nil
         testingConnection = false
     }
 
     func testConnection() {
         testingConnection = true
         didAttemptConnectionTest = true
-        connectionTestResult = nil
+        connectionTestState.result = nil
         let connectionID = settings.activeOpenAIConnectionID
         Task {
             let apiKey = settings.openAIAPIKey.isEmpty ? nil : settings.openAIAPIKey
@@ -429,14 +452,14 @@ struct OutputSettingsView: View {
                     if !models.contains(settings.openAIModel) {
                         settings.openAIModel = models[0]
                     }
-                    connectionTestResult = .success("Connected (\(models.count) models)")
+                    connectionTestState.result = .success(OutputSettingsLogic.connectedModelsLabel(models.count))
                 } else {
-                    connectionTestResult = .success("Connected")
+                    connectionTestState.result = .success("Connected")
                 }
 
             case let .failure(error):
                 availableModels = []
-                connectionTestResult = .failure(error.localizedDescription)
+                connectionTestState.result = .failure(error.localizedDescription)
             }
         }
     }
