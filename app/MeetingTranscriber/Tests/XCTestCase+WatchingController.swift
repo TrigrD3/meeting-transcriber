@@ -42,6 +42,10 @@ extension XCTestCase {
     ///   live captions off.
     /// - Parameter channelHealth: the monitor to use, for a test that reads it
     ///   back; nil builds one over `notifier` and `channelFaultWindow`.
+    /// - Parameter launchEngine: when non-nil, the pipeline is activated with
+    ///   this engine and the launch restore runs, as at app launch; a
+    ///   snapshot in `logDir` is then restored for visibility, its jobs
+    ///   waiting for the first user action.
     func makeWatchingController(
         logDir: URL,
         notifier: any AppNotifying = RecordingNotifier(),
@@ -60,6 +64,7 @@ extension XCTestCase {
         micMuteHotkeyRegistrar: any HotkeyRegistering = GlobalHotkeyRegistrar(),
         liveTranscription: LiveTranscriptionCoordinator? = nil,
         channelHealth: ChannelHealthController? = nil,
+        launchEngine: (any TranscribingEngine)? = nil,
     ) -> WatchingController {
         // Own defaults suite, like `makeRPCTestState`: `AppSettings()` on
         // `.standard` writes into the test host's real preferences, and
@@ -97,6 +102,13 @@ extension XCTestCase {
             notifier: notifier,
             queueEnvironment: IsolatedQueueEnvironment.make(logDir: logDir),
         )
+        // What `AppState` and the app's init do at launch: wire the engine and
+        // run the launch restore, so a snapshot in `logDir` comes back visibly
+        // and its jobs wait for the first user action (issue #51).
+        if let launchEngine {
+            pipeline.activate { launchEngine }
+            pipeline.restoreSavedJobsAtLaunch()
+        }
         let channelHealth = channelHealth ?? ChannelHealthController(
             notifier: notifier,
             debounceSeconds: { channelFaultWindow },

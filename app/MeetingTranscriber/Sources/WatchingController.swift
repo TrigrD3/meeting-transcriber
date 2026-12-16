@@ -247,7 +247,7 @@ final class WatchingController {
                 guard await waitForStoppedLoopsBeforeRebuild() else { return }
 
                 syncEngines?()
-                pipeline.rebuild()
+                pipeline.startWatching()
 
                 let detector = makeDetector()
 

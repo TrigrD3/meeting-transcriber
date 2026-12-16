@@ -207,7 +207,7 @@ final class PipelineController {
     ///
     /// `recoversStagedRecordings: false` skips the staging-folder recovery; the
     /// reason is at its one caller, `rebuildIfOutputFolderChanged()`.
-    func rebuild(recoversStagedRecordings: Bool = true) {
+    func rebuild(recoversStagedRecordings: Bool = true, resumesWork: Bool = true) {
         guard canReplaceQueue else {
             logger.info("Skipping queue rebuild: a job is unfinished or awaiting speaker naming")
             return
@@ -229,7 +229,7 @@ final class PipelineController {
             built.adoptJobs(of: replaced)
             replaced.retire()
         } else {
-            built.loadSnapshot()
+            built.loadSnapshot(resumesWork: resumesWork)
         }
         if recoversStagedRecordings { queueEnvironment.recoverStagedRecordings?(built) }
         built.refreshKnownSpeakerNames()
@@ -322,6 +322,41 @@ final class PipelineController {
     func ensureQueue() {
         guard queue.engine == nil else { return }
         rebuild()
+    }
+
+    // MARK: - Launch restore
+
+    /// The launch restore (issue #51): builds the first queue when the
+    /// snapshot holds any saved job, so the saved jobs are in the menu after a
+    /// relaunch — Name Speakers rows, failed jobs with their Retry/Dismiss
+    /// rows, retry rows of pending exports and failed notes — without
+    /// resuming them. Not resuming work at launch is deliberate: the restore
+    /// reads the snapshot with `resumesWork: false`, and the first user action
+    /// that reaches the queue runs the jobs (`startWatching`, or the queue's
+    /// own trigger from an enqueue). A failed or interrupted Notion export and
+    /// failed meeting notes are such held jobs; any other saved job is too.
+    /// No-op once any queue has been built or installed, so a launch that
+    /// restores nothing leaves the placeholder queue for a user action to
+    /// build.
+    func restoreSavedJobsAtLaunch() {
+        guard builtQueue == nil, queue.engine == nil else { return }
+        guard let saved = try? PipelineSnapshot.load(from: queueEnvironment.logDir),
+              !saved.isEmpty else { return }
+        rebuild(recoversStagedRecordings: false, resumesWork: false)
+    }
+
+    /// The watch start: the queue a fresh session records into, refreshed from
+    /// the current settings, plus the resumption of the jobs
+    /// `restoreSavedJobsAtLaunch` parked. The refresh is skipped while a saved
+    /// job is unfinished or awaiting speaker naming (`canReplaceQueue`), and
+    /// such a job then waits for this trigger: a watch that records nothing
+    /// enqueues nothing, so without it the parked jobs would only run when
+    /// the first recording finishes (issue #51). The manual-recording path
+    /// does not call this; its recording resumes the queue when it is
+    /// enqueued at the stop.
+    func startWatching() {
+        rebuild()
+        queue.triggerProcessing()
     }
 
     /// A `PipelineQueue` wired to the active engine, the diarization and

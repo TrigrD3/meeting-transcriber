@@ -95,10 +95,10 @@ extension PipelineQueue {
 
     // MARK: - Snapshot Recovery
 
-    /// Load pipeline queue from the JSON snapshot written by `saveSnapshot()`.
-    /// Resets in-progress jobs to `.waiting`, discards `.done` jobs, and drops
-    /// jobs whose `mixPath` no longer exists on disk.
-    func loadSnapshot() {
+    /// Load the JSON snapshot `saveSnapshot()` writes: resets in-progress jobs
+    /// to `.waiting`, discards `.done` jobs, drops jobs whose `mixPath` is
+    /// gone. `resumesWork: false` restores for visibility only, unstarted.
+    func loadSnapshot(resumesWork: Bool = true) {
         var loaded: [PipelineJob]
         do {
             // A state saved but not yet on disk is the newer one: a queue that
@@ -198,7 +198,7 @@ extension PipelineQueue {
         saveSnapshot()
         cleanupStalePending()
         logger.info("Restored \(loaded.count) jobs from snapshot")
-        triggerProcessing()
+        if resumesWork { triggerProcessing() }
         // Restored jobs still waiting for names: the window, or with auto-open
         // off a notification, since they never make the transition again.
         announceRestoredSpeakerNaming()
