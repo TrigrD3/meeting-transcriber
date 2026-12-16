@@ -134,6 +134,15 @@ final class PipelineController {
     /// engines and its own logs) is left alone, as `ensureQueue()` leaves it.
     @ObservationIgnored private weak var builtQueue: PipelineQueue?
 
+    /// True when `restoreSavedJobsAtLaunch()` built the queue without the
+    /// staging recovery (issue #51): after that restore `ensureQueue()`
+    /// no-ops on the built queue, and a watch start's `rebuild()` is skipped
+    /// while a saved job waits, so the recovery (crash re-mix, header repair,
+    /// orphan scan) would never run. It waits for the first watch start,
+    /// which runs it before triggering the queue; any `rebuild()` that does
+    /// run the recovery clears it.
+    @ObservationIgnored private var deferredStagingRecovery = false
+
     /// Source of the currently-active engine. Set by `activate`; nil before
     /// then, which makes `makeQueue()` return nil and `rebuild()` a no-op. Only
     /// reachable at process teardown, since `rebuild`/`ensureQueue` are driven
@@ -231,7 +240,10 @@ final class PipelineController {
         } else {
             built.loadSnapshot(resumesWork: resumesWork)
         }
-        if recoversStagedRecordings { queueEnvironment.recoverStagedRecordings?(built) }
+        if recoversStagedRecordings {
+            queueEnvironment.recoverStagedRecordings?(built)
+            deferredStagingRecovery = false
+        }
         built.refreshKnownSpeakerNames()
         queue = built
         // Recorded only after an install, so a queue built for inspection and
@@ -328,25 +340,25 @@ final class PipelineController {
 
     /// The launch restore (issue #51): builds the first queue when the
     /// snapshot holds any saved job, so the saved jobs are in the menu after a
-    /// relaunch — Name Speakers rows, failed jobs with their Retry/Dismiss
-    /// rows, retry rows of pending exports and failed notes — without
-    /// resuming them. Not resuming work at launch is deliberate: the restore
-    /// reads the snapshot with `resumesWork: false`, and the first user action
-    /// that reaches the queue runs the jobs (`startWatching`, or the queue's
-    /// own trigger from an enqueue). A failed or interrupted Notion export and
-    /// failed meeting notes are such held jobs; any other saved job is too.
-    /// No-op once any queue has been built or installed, so a launch that
-    /// restores nothing leaves the placeholder queue for a user action to
-    /// build.
+    /// relaunch without resuming them; the rules of that restore live in
+    /// `docs/architecture/pipeline.md`. No-op once any queue has been built or
+    /// installed.
     func restoreSavedJobsAtLaunch() {
+        // `queue.engine == nil` besides `builtQueue == nil`: a queue a test
+        // injected has no `builtQueue` identity but is already wired.
         guard builtQueue == nil, queue.engine == nil else { return }
         guard let saved = try? PipelineSnapshot.load(from: queueEnvironment.logDir),
               !saved.isEmpty else { return }
         rebuild(recoversStagedRecordings: false, resumesWork: false)
+        // Only when that rebuild installed a queue: a no-op restore (no
+        // snapshot, no engine yet) leaves the placeholder to `ensureQueue()`,
+        // whose rebuild runs the recovery itself.
+        if builtQueue != nil { deferredStagingRecovery = true }
     }
 
     /// The watch start: the queue a fresh session records into, refreshed from
-    /// the current settings, plus the resumption of the jobs
+    /// the current settings, the staging recovery a launch restore deferred
+    /// (`deferredStagingRecovery`), and the resumption of the jobs
     /// `restoreSavedJobsAtLaunch` parked. The refresh is skipped while a saved
     /// job is unfinished or awaiting speaker naming (`canReplaceQueue`), and
     /// such a job then waits for this trigger: a watch that records nothing
@@ -356,6 +368,10 @@ final class PipelineController {
     /// enqueued at the stop.
     func startWatching() {
         rebuild()
+        if deferredStagingRecovery {
+            deferredStagingRecovery = false
+            queueEnvironment.recoverStagedRecordings?(queue)
+        }
         queue.triggerProcessing()
     }
 

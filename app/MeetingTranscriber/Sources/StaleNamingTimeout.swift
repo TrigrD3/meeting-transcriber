@@ -5,7 +5,10 @@ import Foundation
 ///
 /// The wait counts from when the job entered the naming dialog
 /// (`PipelineJob.namingDeadlineStart`), and the cleanup only runs on launch,
-/// so a meeting is resolved at the first start after its time is up.
+/// when a queue is built and resumes work. A launch restore that resumes
+/// nothing (issue #51) defers it instead, so a meeting is resolved at the
+/// first start — or, after such a restore, at the first user action that
+/// reaches the queue — after its time is up.
 enum StaleNamingTimeout: String, CaseIterable, Identifiable {
     case oneDay
     case sevenDays

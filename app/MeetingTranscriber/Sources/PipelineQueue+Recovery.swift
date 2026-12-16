@@ -97,8 +97,14 @@ extension PipelineQueue {
 
     /// Load the JSON snapshot `saveSnapshot()` writes: resets in-progress jobs
     /// to `.waiting`, discards `.done` jobs, drops jobs whose `mixPath` is
-    /// gone. `resumesWork: false` restores for visibility only, unstarted.
+    /// gone. `resumesWork: false` restores for visibility only: unstarted, no
+    /// work started, and no write to disk (issue #51).
     func loadSnapshot(resumesWork: Bool = true) {
+        // Held for the whole restore, so the reset below and the discards and
+        // transitions it makes stay in memory: the file must keep the state
+        // the quit wrote until a user action earns a new one.
+        suppressesSnapshotWrites = !resumesWork
+        defer { suppressesSnapshotWrites = false }
         var loaded: [PipelineJob]
         do {
             // A state saved but not yet on disk is the newer one: a queue that
@@ -195,13 +201,7 @@ extension PipelineQueue {
             updateJobState(id: jobID, to: .done)
         }
 
-        saveSnapshot()
-        cleanupStalePending()
-        logger.info("Restored \(loaded.count) jobs from snapshot")
-        if resumesWork { triggerProcessing() }
-        // Restored jobs still waiting for names: the window, or with auto-open
-        // off a notification, since they never make the transition again.
-        announceRestoredSpeakerNaming()
+        finishRestoredSnapshot(resumesWork: resumesWork)
     }
 
     /// What to do with each job that was interrupted mid-run, decided before
