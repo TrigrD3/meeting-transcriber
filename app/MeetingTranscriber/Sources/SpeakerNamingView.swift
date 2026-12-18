@@ -50,6 +50,14 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
 
     let gracePeriod: TimeInterval
 
+    /// Whether the speaker list may shrink toward one scrolling row when the
+    /// host offers less height than its ideal (#52). The enrollment
+    /// sheet sets it: the sheet's height can be capped by the screen, and a
+    /// shrinking list keeps Skip/Confirm on screen. The post-meeting Name
+    /// Speakers window leaves it off — it sizes to its content, and a minimum
+    /// below the list height would let the window shrink below a full list.
+    let listShrinksToFitHost: Bool
+
     /// Reads the WAV a play button plays from the files and spans to try, best
     /// first. Replaced only by the tests that check which file and span a
     /// button asks for; it runs off the main thread.
@@ -65,6 +73,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         pendingJobCount: Int = 1,
         gracePeriod: TimeInterval = Self.defaultKeyboardGracePeriod,
         onDismissRequest: (() -> Void)? = nil,
+        listShrinksToFitHost: Bool = false,
         onComplete: @escaping (PipelineQueue.SpeakerNamingResult) -> Void,
     ) {
         // Labelled on purpose: a trailing closure would be ambiguous between
@@ -74,6 +83,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
             currentDiarizerMode: currentDiarizerMode, fixedRerunMode: fixedRerunMode,
             pendingJobCount: pendingJobCount,
             gracePeriod: gracePeriod, onDismissRequest: onDismissRequest,
+            listShrinksToFitHost: listShrinksToFitHost,
             // swiftlint:disable:next trailing_closure
             onAnswer: { result in
                 onComplete(result)
@@ -99,7 +109,8 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         var view = Self(
             data: data, knownSpeakerNames: knownSpeakerNames,
             currentDiarizerMode: currentDiarizerMode, fixedRerunMode: nil, pendingJobCount: pendingJobCount,
-            gracePeriod: gracePeriod, onDismissRequest: onDismissRequest, onAnswer: onAnswer,
+            gracePeriod: gracePeriod, onDismissRequest: onDismissRequest,
+            listShrinksToFitHost: false, onAnswer: onAnswer,
         )
         view.notice = notice
         return view
@@ -117,6 +128,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         pendingJobCount: Int,
         gracePeriod: TimeInterval,
         onDismissRequest: (() -> Void)?,
+        listShrinksToFitHost: Bool,
         onAnswer: @escaping (PipelineQueue.SpeakerNamingResult) -> String?,
     ) {
         self.data = data
@@ -125,6 +137,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
         self.pendingJobCount = pendingJobCount
         self.gracePeriod = gracePeriod
         self.onDismissRequest = onDismissRequest
+        self.listShrinksToFitHost = listShrinksToFitHost
         self.onAnswer = onAnswer
         // Seed `names` and the re-run range synchronously so the view renders
         // its fields and chip rows with the right contents on first body
@@ -200,8 +213,22 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
     static let minWidth: CGFloat = 400
     static let maxWidth: CGFloat = 900
 
+    /// Height the speaker list is given: one row per speaker name, capped so
+    /// a large roster scrolls instead of pushing the dialog open. Exposed so
+    /// the enrollment sheet can size itself around it (issue #52).
+    static let speakerRowHeight: CGFloat = 120
+    static let speakerListMaxHeight: CGFloat = 500
+
+    static func listHeight(forRowCount count: Int) -> CGFloat {
+        min(CGFloat(count) * speakerRowHeight, speakerListMaxHeight)
+    }
+
     private var speakers: [(label: String, autoName: String?, speakingTime: Double)] {
         Self.computeSpeakers(from: data)
+    }
+
+    private var speakerListHeight: CGFloat {
+        Self.listHeight(forRowCount: speakers.count)
     }
 
     /// Re-run controls: mode picker, minimum and maximum speaker menus
@@ -314,7 +341,15 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
                     }
                 }
             }
-            .frame(height: min(CGFloat(speakers.count) * 120, 500))
+            // With `listShrinksToFitHost` the minimum drops below the list
+            // height, so a host capped by the screen squeezes the list
+            // instead of pushing the buttons off (#52); without it the
+            // minimum, ideal and maximum are the same fixed height.
+            .frame(
+                minHeight: listShrinksToFitHost ? Self.speakerRowHeight : speakerListHeight,
+                idealHeight: speakerListHeight,
+                maxHeight: speakerListHeight,
+            )
 
             Divider()
 
