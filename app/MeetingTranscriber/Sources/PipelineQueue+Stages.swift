@@ -574,8 +574,8 @@ extension PipelineQueue {
 
     /// Stage 1 — resample source audio to 16 kHz and transcribe. Dual-source
     /// tracks are transcribed separately and merged; single-source optionally
-    /// runs VAD silence-trimming with timestamp remapping. Caches segments for
-    /// diarization reuse.
+    /// runs VAD silence-trimming with timestamp remapping, and skips the ASR
+    /// entirely when VAD finds no speech. Caches segments for diarization reuse.
     private func transcribe(
         _ ctx: JobContext, engine: any TranscribingEngine, workDir: URL,
     ) async throws -> TranscriptionOutput {
@@ -600,41 +600,10 @@ extension PipelineQueue {
             cachedSegments = normalizedSegments
             transcript = normalizedSegments.transcriptText(note: transcriptNote(ctx.jobID), micMuted: micMuted)
         } else {
-            // Single-source: resample mix to 16kHz
-            guard let mixPath = ctx.mixPath else {
-                throw PipelineError.missingMixPath
-            }
-            let mix16k = workDir.appendingPathComponent("mix_16k.wav")
-            try await AudioMixer.resampleFile(from: mixPath, to: mix16k)
-
-            // Only a microphone-only recording reaches here with mute times. Every
-            // constructor gives them only to a job with a mic track: the recorder
-            // (`DualSourceRecorder.finish`), a reimport (`PipelineController.enqueueFiles`)
-            // and orphan recovery (`MicMuteLog.recoveredIntervals`). A file import has none.
-            if !micMuted.isEmpty, AudioMixer.frameCount(of: mix16k) - mutedFrames(ctx.jobID) < engine.minimumAudioFrames {
-                throw PipelineError.micMutedThroughout
-            }
-
-            // Optional VAD preprocessing: trim silence before transcription
-            var vadMap: VadSegmentMap?
-            let transcriptionPath: URL
-            if vadConfig != nil, let vadResult = try await preprocessWithVAD(audioPath: mix16k, workDir: workDir) {
-                transcriptionPath = vadResult.trimmedPath
-                vadMap = vadResult.map
-            } else {
-                transcriptionPath = mix16k
-            }
-
-            // Use transcribeSegments to cache results for diarization
-            let rawSegments = try await engine.transcribeSegments(audioPath: transcriptionPath)
-            var segments = normalizer.normalize(rawSegments)
-
-            // Remap timestamps back to original timeline if VAD was used
-            if let map = vadMap {
-                segments = map.remapTimestamps(segments)
-            }
-            segments = segments.removingMuted(micMuted)
-
+            let segments = try await transcribeSingleSource(
+                ctx, engine: engine, workDir: workDir,
+                normalizer: normalizer, micMuted: micMuted,
+            )
             cachedSegments = segments
             // Single-source has one track and no viability verdict, so no note.
             transcript = segments.transcriptText(note: nil, micMuted: micMuted)
@@ -659,6 +628,55 @@ extension PipelineQueue {
             isDualSource: isDualSource,
             terminologyNormalizer: normalizer,
         )
+    }
+
+    /// Stage 1, single source: resample the mix to 16 kHz and transcribe it.
+    /// With VAD on, silence is trimmed first and timestamps remapped; a file
+    /// VAD finds no speech in skips the ASR entirely — the engine invents
+    /// lines out of silence alone — and this returns no segments, so the job
+    /// ends in the "Empty transcript" outcome (issue #43). VAD off keeps the
+    /// untrimmed mix, exactly as before.
+    private func transcribeSingleSource(
+        _ ctx: JobContext, engine: any TranscribingEngine, workDir: URL,
+        normalizer: TerminologyNormalizer, micMuted: [MicMuteInterval],
+    ) async throws -> [TimestampedSegment] {
+        guard let mixPath = ctx.mixPath else {
+            throw PipelineError.missingMixPath
+        }
+        let mix16k = workDir.appendingPathComponent("mix_16k.wav")
+        try await AudioMixer.resampleFile(from: mixPath, to: mix16k)
+
+        // Only a microphone-only recording reaches here with mute times. Every
+        // constructor gives them only to a job with a mic track: the recorder
+        // (`DualSourceRecorder.finish`), a reimport (`PipelineController.enqueueFiles`)
+        // and orphan recovery (`MicMuteLog.recoveredIntervals`). A file import has none.
+        if !micMuted.isEmpty, AudioMixer.frameCount(of: mix16k) - mutedFrames(ctx.jobID) < engine.minimumAudioFrames {
+            throw PipelineError.micMutedThroughout
+        }
+
+        // Optional VAD preprocessing: trim silence before transcription.
+        var vadMap: VadSegmentMap?
+        let transcriptionPath: URL?
+        if let vadResult = try await preprocessWithVAD(audioPath: mix16k, workDir: workDir) {
+            transcriptionPath = vadResult.trimmedPath
+            vadMap = vadResult.map
+        } else if vadConfig != nil {
+            // VAD ran and found no speech: the whole file is silence.
+            transcriptionPath = nil
+        } else {
+            transcriptionPath = mix16k
+        }
+        guard let transcriptionPath else { return [] }
+
+        // Use transcribeSegments to cache results for diarization
+        let rawSegments = try await engine.transcribeSegments(audioPath: transcriptionPath)
+        var segments = normalizer.normalize(rawSegments)
+
+        // Remap timestamps back to original timeline if VAD was used
+        if let map = vadMap {
+            segments = map.remapTimestamps(segments)
+        }
+        return segments.removingMuted(micMuted)
     }
 
     /// Stage 2 — optional speaker diarization. Returns the labeled transcript
