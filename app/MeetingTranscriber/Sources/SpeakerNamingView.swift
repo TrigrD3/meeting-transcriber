@@ -48,6 +48,9 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
     /// outside the log-normal human-confirm distribution.
     static let defaultKeyboardGracePeriod: TimeInterval = 0.75
 
+    /// Plain Return confirms (issue #49); the bare `.return` overload binds Cmd+Return.
+    static let confirmShortcut = KeyboardShortcut(.return, modifiers: [])
+
     let gracePeriod: TimeInterval
 
     /// Reads the WAV a play button plays from the files and spans to try, best
@@ -344,7 +347,7 @@ struct SpeakerNamingView: View { // swiftlint:disable:this type_body_length
                 Button("Confirm") {
                     confirm()
                 }
-                .keyboardShortcut(.return)
+                .keyboardShortcut(Self.confirmShortcut)
                 .buttonStyle(.borderedProminent)
                 .disabled(keyboardGracePeriodActive)
                 .accessibilityIdentifier(A11yID.confirmButton)
