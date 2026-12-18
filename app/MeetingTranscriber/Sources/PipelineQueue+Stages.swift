@@ -396,16 +396,15 @@ extension PipelineQueue {
         // Only a `.both` pair has a track to fall back on. With one viable
         // track, or with `.neither`, the first failure is the job's error and
         // the other file is not decoded just to report it.
-        let canDropTrack = viability == .both
         let appAttempt = viability == .micOnly
             ? nil
-            : try await transcribeTrack(tracks.app, canDrop: canDropTrack, ctx: ctx, engine: engine)
+            : try await transcribeTrack(tracks.app, viability: viability, ctx: ctx, engine: engine, track: "app")
         // An engine that ignores cancellation still returns; the second track
         // is not transcribed for a job that is gone.
         try ensureStillQueued(ctx.jobID)
         let micAttempt = viability == .appOnly || viability == .appOnlyMicMuted
             ? nil
-            : try await transcribeTrack(tracks.mic, canDrop: canDropTrack, ctx: ctx, engine: engine)
+            : try await transcribeTrack(tracks.mic, viability: viability, ctx: ctx, engine: engine, track: "mic")
         let kept = try DualTrackTranscription.resolve(app: appAttempt, mic: micAttempt, viability: viability)
         if kept.viability != viability {
             setTrackViability(id: ctx.jobID, kept.viability)
@@ -436,15 +435,28 @@ extension PipelineQueue {
     /// only repeat on the other track after loading the same model a second
     /// time.
     private func transcribeTrack(
-        _ url: URL, canDrop: Bool, ctx: JobContext, engine: any TranscribingEngine,
+        _ url: URL, viability: DualTrackViability, ctx: JobContext,
+        engine: any TranscribingEngine, track: String,
     ) async throws -> DualTrackTranscription.Attempt {
+        // With VAD on, a track it finds no speech in is never handed to the
+        // engine: silence alone would invent lines ("Vielen Dank."), the
+        // dual-source half of issue #43 (#46). No trim — the track keeps its
+        // own timeline and its raw file stays for echo measurement and
+        // diarization — and a track with no speech is not a failure, so the
+        // viability verdict is untouched. `.neither` is exempt: both tracks
+        // are near-empty on purpose, and the engine's own refusal is the
+        // explanation the job owes there (#46 review).
+        if viability != .neither, try await !vadDetectsSpeech(at: url, ctx: ctx, track: track) {
+            logger.info("[\(ctx.shortID, privacy: .public)] vad_track_silent track=\(track, privacy: .public)")
+            return .success([])
+        }
         do {
             return try await .success(engine.transcribeSegments(audioPath: url))
         } catch let cancellation as CancellationError {
             throw cancellation
         } catch {
             try ensureStillQueued(ctx.jobID)
-            guard canDrop, TranscriptionFailureScope.of(error) == .file else { throw error }
+            guard viability == .both, TranscriptionFailureScope.of(error) == .file else { throw error }
             return .failure(error)
         }
     }
@@ -515,12 +527,12 @@ extension PipelineQueue {
         announceEchoBleed(echoAnalysis, jobID: ctx.jobID, echoRemoved: echoRemoved)
 
         // The drop itself: a track with nothing in it is never handed to the
-        // engine. `.neither` still hands both over: with nothing on either
-        // side there is no transcript to save, and the job fails with what the
-        // engine says, its refusal on the first track or, from an engine that
-        // returns nothing, "Empty transcript". A track of a `.both` pair that
-        // fails on its own file is dropped after the fact, and
-        // `transcribed.viability` says so.
+        // engine. `.neither` still hands both over, and skips the VAD check: with
+        // nothing on either side there is no transcript to save, and the job
+        // fails with what the engine says, its refusal on the first track or,
+        // from an engine that returns nothing, "Empty transcript". A track of
+        // a `.both` pair that fails on its own file is dropped after the fact,
+        // and `transcribed.viability` says so.
         let transcribed = try await transcribeTracks(
             viability: viability, echoRemoved: echoRemoved,
             tracks: (app: app16k, mic: mic16k), ctx: ctx, engine: engine,
@@ -1388,10 +1400,12 @@ extension PipelineQueue {
 
     // MARK: - VAD Preprocessing
 
-    /// Run VAD on a 16kHz audio file. Returns trimmed audio path and segment map,
-    /// or nil if no speech regions are detected.
-    private func preprocessWithVAD(audioPath: URL, workDir: URL) async throws
-        -> (trimmedPath: URL, map: VadSegmentMap)? {
+    /// The queue's cached `FluidVAD`, run over one file: samples plus the
+    /// speech map. `nil` when VAD is off, so each caller keeps its own meaning
+    /// of that — the single-source trim skips, the dual-source check fails
+    /// open. Shared so the threshold source and the model reuse cannot drift
+    /// between the two callers.
+    private func detectSpeechMap(at url: URL) async throws -> (samples: [Float], map: VadSegmentMap)? {
         guard let vadConfig else { return nil }
 
         let vadInstance = vad ?? {
@@ -1400,8 +1414,36 @@ extension PipelineQueue {
             return v
         }()
 
-        let (samples, _) = try await AudioMixer.loadAudioAsFloat32(url: audioPath)
+        let (samples, _) = try await AudioMixer.loadAudioAsFloat32(url: url)
         let map = try await vadInstance.detectSpeech(samples: samples)
+        return (samples, map)
+    }
+
+    /// Whether VAD found speech in one file. True when VAD is off, so the
+    /// caller keeps its old behaviour byte for byte, and true when VAD itself
+    /// fails: the check only decides whether to skip the engine, so a failed
+    /// model load must not end a meeting that was transcribed before it (#46
+    /// review). A cancellation still propagates.
+    private func vadDetectsSpeech(at url: URL, ctx: JobContext, track: String) async throws -> Bool {
+        do {
+            guard let result = try await detectSpeechMap(at: url) else { return true }
+            return !result.map.segments.isEmpty
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch {
+            logger.warning(
+                "[\(ctx.shortID, privacy: .public)] vad_track_failed track=\(track, privacy: .public) error=\(error.localizedDescription, privacy: .public)",
+            )
+            return true
+        }
+    }
+
+    /// Run VAD on a 16kHz audio file. Returns trimmed audio path and segment map,
+    /// or nil if no speech regions are detected.
+    private func preprocessWithVAD(audioPath: URL, workDir: URL) async throws
+        -> (trimmedPath: URL, map: VadSegmentMap)? {
+        guard let vadResult = try await detectSpeechMap(at: audioPath) else { return nil }
+        let (samples, map) = vadResult
 
         guard !map.segments.isEmpty else {
             logger.info("VAD: no speech detected")
