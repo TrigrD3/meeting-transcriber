@@ -44,22 +44,7 @@ struct SpeakersSettingsView: View {
 
             speakerNamingSection
 
-            if !settings.noMic {
-                Section("Speaker Identity") {
-                    HStack {
-                        Text("Mic Speaker Name")
-                        Spacer()
-                        TextField("Me", text: $settings.micName)
-                            .frame(width: 160)
-                            .multilineTextAlignment(.trailing)
-                            .accessibilityIdentifier(A11yID.micNameField)
-                    }
-                    Text("Your name for dual-source mode.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .recordOnlyDisabled(settings.recordOnly)
-            }
+            speakerIdentitySection
 
             Section("Known Voices") {
                 Button("Manage\u{2026}") {
@@ -146,6 +131,32 @@ struct SpeakersSettingsView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            }
+            .recordOnlyDisabled(settings.recordOnly)
+        }
+    }
+
+    // MARK: - Speaker Identity Section
+
+    /// Only shown with a microphone. The name field carries its label as an
+    /// accessibility label: the visible "Mic Speaker Name" text is a sibling
+    /// in the row, not bound to the field.
+    @ViewBuilder private var speakerIdentitySection: some View {
+        if !settings.noMic {
+            Section("Speaker Identity") {
+                HStack {
+                    Text("Mic Speaker Name")
+                    Spacer()
+                    // A grouped Form draws the title as a row label; the prompt shows only when empty (issue #45).
+                    TextField("", text: $settings.micName, prompt: Text("Me"))
+                        .frame(width: 160)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Mic Speaker Name")
+                        .accessibilityIdentifier(A11yID.micNameField)
+                }
+                Text("Your name for dual-source mode.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .recordOnlyDisabled(settings.recordOnly)
         }
