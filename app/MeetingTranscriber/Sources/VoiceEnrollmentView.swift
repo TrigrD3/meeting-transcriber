@@ -14,6 +14,9 @@ struct VoiceEnrollmentView: View {
     let onClose: () -> Void
 
     @State private var stage: Stage
+    /// The sheet's own window once it exists; the naming floor caps itself
+    /// to that window's screen (#52).
+    @State private var sheetWindow: NSWindow?
     @State private var diarizeStart: Date?
     @State private var elapsed: TimeInterval = 0
     @State private var elapsedTimer: Task<Void, Never>?
@@ -51,6 +54,22 @@ struct VoiceEnrollmentView: View {
     }
 
     var body: some View {
+        sheetContent
+            .frame(minWidth: 600, minHeight: sheetMinHeight)
+            .background(
+                SheetWindowProbe { window in
+                    if let window, window !== sheetWindow { sheetWindow = window }
+                },
+            )
+            .onDisappear {
+                diarizationTask?.cancel()
+                stopElapsedTimer()
+            }
+    }
+
+    /// The sheet's content without the sizing frame, split out so a test can
+    /// host it bare and measure the content's own height against the floor.
+    var sheetContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("Add Voice from Recording").font(.title2).bold()
@@ -70,11 +89,6 @@ struct VoiceEnrollmentView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 600, minHeight: 420)
-        .onDisappear {
-            diarizationTask?.cancel()
-            stopElapsedTimer()
-        }
     }
 
     // MARK: - Stage views
@@ -130,6 +144,10 @@ struct VoiceEnrollmentView: View {
                 // protects the post-meeting dialog) isn't needed here and would just
                 // feel sluggish.
                 gracePeriod: 0,
+                // The sheet's floor is capped by the screen; a shrinking list
+                // absorbs the shortfall so Skip/Confirm stay on screen
+                // (#52).
+                listShrinksToFitHost: true,
             ) { result in
                 switch VoiceEnrollmentLogic.handleNamingResult(
                     result, payload: payload, matcher: matcher,
@@ -173,6 +191,72 @@ struct VoiceEnrollmentView: View {
                 Button("Close") { onClose() }
             }
         }
+    }
+
+    // MARK: - Sheet sizing
+
+    /// The sheet's height floor per stage. The sheet is measured when it
+    /// opens and follows later changes to this frame's value, but the naming
+    /// stage's taller content arrives as a stage swap inside an
+    /// already-presented sheet, which left the sheet at the 420 pt floor the
+    /// file picker opened with: the naming content overflows it centred,
+    /// clipping the caption at the top and Skip/Confirm at the bottom
+    /// (issue #52). Raising the frame's minimum with the stage is the change
+    /// the sheet tracks, so the naming stage gets its own floor.
+    var sheetMinHeight: CGFloat {
+        guard case let .naming(payload) = stage else { return Self.minSheetHeight }
+        return Self.namingSheetMinHeight(
+            rowCount: payload.namingData.mapping.count,
+            availableHeight: Self.sheetAvailableHeight(for: sheetWindow),
+        )
+    }
+
+    /// The floor the file-picker and the other stages opened with.
+    static let minSheetHeight: CGFloat = 420
+
+    /// The vertical room from the sheet's own top edge down to the bottom of
+    /// its window's screen: the sheet hangs below the parent's title bar, so
+    /// the window's `frame.maxY` already is the sheet's top (#52), and the
+    /// room below it is that top minus the visible frame's bottom. AppKit's y
+    /// axis points up: the inverted subtraction measures the gap above the
+    /// sheet and shrinks the floor exactly where the cap matters, with the
+    /// window near the top of the screen. No cap (`.greatestFiniteMagnitude`)
+    /// until the window exists or it reports no screen, which leaves the
+    /// floor content-sized.
+    static func sheetAvailableHeight(for window: NSWindow?) -> CGFloat {
+        guard let window, let screen = window.screen else {
+            return .greatestFiniteMagnitude
+        }
+        return window.frame.maxY - screen.visibleFrame.minY
+    }
+
+    /// The naming stage's floor: everything around the speaker list (sheet
+    /// padding, the header row, the caption line, and `SpeakerNamingView`'s
+    /// own padding, heading, divider, re-run row and buttons) plus the
+    /// fixed-height list, so caption and buttons stay inside the sheet at
+    /// any speaker count (issue #52). Measured against the real view:
+    /// 546 pt for two speakers, 806 pt at the capped list. Capped at the
+    /// room below the sheet's top edge so Skip/Confirm stay on a short
+    /// screen, where the list then shrinks to fit (#52).
+    static let namingStageChromeHeight: CGFloat = 306
+
+    /// The measured naming content height with a single speaker, where
+    /// `namingBody`'s 320 pt floor on `SpeakerNamingView` outruns the
+    /// chrome-plus-list sum.
+    static let singleSpeakerNamingHeight: CGFloat = 438
+
+    /// `rowCount` counts the list's rows — one per `namingData.mapping` key,
+    /// the number `SpeakerNamingView` draws — not the distinct speakers in
+    /// the segments (#52).
+    static func namingSheetMinHeight(rowCount: Int, availableHeight: CGFloat) -> CGFloat {
+        min(
+            max(
+                namingStageChromeHeight
+                    + SpeakerNamingView.listHeight(forRowCount: rowCount),
+                singleSpeakerNamingHeight,
+            ),
+            availableHeight,
+        )
     }
 
     // MARK: - Actions
@@ -369,3 +453,24 @@ protocol FilePanelSettings: AnyObject {
 }
 
 extension NSOpenPanel: FilePanelSettings {}
+
+/// Reports the `NSWindow` the view ends up in, so the sheet floor can cap
+/// itself to the sheet's own screen (#52). `view.window` is nil until
+/// the view is in a window, so both representable entry points re-report.
+private struct SheetWindowProbe: NSViewRepresentable {
+    let onProbe: (NSWindow?) -> Void
+
+    func makeNSView(context _: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view, onProbe] in
+            onProbe(view?.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context _: Context) {
+        DispatchQueue.main.async { [weak nsView, onProbe] in
+            onProbe(nsView?.window)
+        }
+    }
+}
