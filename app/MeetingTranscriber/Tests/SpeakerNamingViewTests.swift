@@ -1,5 +1,6 @@
 // swiftlint:disable file_length
 @testable import MeetingTranscriber
+import SwiftUI
 import ViewInspector
 import XCTest
 
@@ -66,6 +67,29 @@ final class SpeakerNamingViewTests: XCTestCase { // swiftlint:disable:this type_
         let body = try sut.inspect()
         XCTAssertNoThrow(try body.find(button: "Confirm"))
         XCTAssertNoThrow(try body.find(button: "Skip"))
+    }
+
+    /// Issue #49: Confirm must answer plain Return, not Cmd+Return. ViewInspector
+    /// has no API for the shortcut modifier, so the shortcut the button actually
+    /// stores is read by reflection; the test goes red when the button line goes
+    /// back to the `.command`-modifying `.keyboardShortcut(.return)`.
+    func testConfirmButtonBindsPlainReturn() throws {
+        let button = try SpeakerNamingView(data: makeData(), gracePeriod: 0) { _ in }
+            .inspect()
+            .find(button: "Confirm")
+        XCTAssertEqual(Self.shortcuts(in: button), [KeyboardShortcut(.return, modifiers: [])])
+    }
+
+    private static func shortcuts(in value: Any, depth: Int = 0) -> [KeyboardShortcut] {
+        if let shortcut = value as? KeyboardShortcut { return [shortcut] }
+        guard depth < 40 else { return [] }
+        var found: [KeyboardShortcut] = []
+        for child in Mirror(reflecting: value).children {
+            for item in shortcuts(in: child.value, depth: depth + 1) where !found.contains(item) {
+                found.append(item)
+            }
+        }
+        return found
     }
 
     // MARK: - Button taps
