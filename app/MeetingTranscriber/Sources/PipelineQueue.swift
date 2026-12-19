@@ -66,6 +66,38 @@ class PipelineQueue {
     /// the state it was derived from, for no gain.
     var protocolResumeDispositions: [UUID: ProtocolResumeDisposition] = [:]
 
+    /// True for the span of a `resumesWork: false` restore (issue #51), so
+    /// its writes to disk are held back: the reset of interrupted states and
+    /// the discards stay in memory for the menu, and the file keeps the state
+    /// the quit wrote. A launch that resumed nothing must not rewrite a job
+    /// saved mid-run as `.waiting`, or the next launch would run it in full
+    /// although the user never acted on this one.
+    private(set) var suppressesSnapshotWrites = false
+
+    /// The one setter of `suppressesSnapshotWrites`, kept in this file so the
+    /// flag stays owned by the snapshot writing: the visibility-only restore
+    /// in `PipelineQueue+Recovery.swift` opens and closes the span around its
+    /// whole `loadSnapshot`.
+    func holdSnapshotWrites(_ held: Bool) { suppressesSnapshotWrites = held }
+
+    /// Set by a `resumesWork: false` restore in place of running
+    /// `cleanupStalePending()`: accepting a stale meeting's auto-names starts
+    /// the notes call, which belongs to the first user action that reaches
+    /// the queue, not to the launch (issue #51). Consumed by the next
+    /// `triggerProcessing()`, ahead of its guards, so the cleanup also runs
+    /// when the queue holds no processable job.
+    private(set) var deferredStaleNamingCleanup = false
+
+    /// The states a visibility-only restore (issue #51) reset to `.waiting`
+    /// for the menu, per job. Every `saveSnapshot()` writes them back, so a
+    /// save that comes with no user action on the job — the completed-job
+    /// removal timer, a Dismiss on another job — cannot overwrite the state
+    /// the quit left with the menu's reading of it. An entry drops when its
+    /// job leaves `.waiting` (the run started; the live transitions take
+    /// over) or is removed. Set only by `loadSnapshot` of a `resumesWork:
+    /// false` restore (PipelineQueue+Recovery.swift).
+    var restoredInterruptedStates: [UUID: JobState] = [:]
+
     // Dependencies for processing
     let engine: (any TranscribingEngine)?
     let diarizationFactory: (() -> any DiarizationProvider)?
@@ -103,9 +135,10 @@ class PipelineQueue {
     /// How long a job may wait for its names before `cleanupStalePending()`
     /// accepts the auto-names (`AppSettings.staleNamingTimeout`); nil keeps it
     /// waiting. Read through a closure, like `isEchoCancellationEnabled`. Its
-    /// only caller today is the cleanup on snapshot restore, which runs right
-    /// after the queue is built, so in practice a change applies at the next
-    /// launch.
+    /// only caller today is the cleanup, which runs when a queue is built and
+    /// resumes work, or — after a visibility-only launch restore (issue #51) —
+    /// at the first user action that reaches the queue, so in practice a
+    /// change applies at the next start.
     private let staleNamingMaxAgeProvider: () -> TimeInterval?
 
     var staleNamingMaxAge: TimeInterval? {
@@ -1300,6 +1333,14 @@ class PipelineQueue {
     /// job, and `loadSnapshot` / `recoverOrphanedRecordings`
     /// (PipelineQueue+Recovery.swift) after restoring or recovering jobs.
     func triggerProcessing() {
+        // The deferred half of a visibility-only restore (issue #51): the
+        // stale-name cleanup waits for the first trigger so the launch itself
+        // starts no work. Ahead of the guards: accepting a stale meeting's
+        // names has work to do even when no job is processable.
+        if deferredStaleNamingCleanup {
+            deferredStaleNamingCleanup = false
+            cleanupStalePending()
+        }
         guard !isProcessing else { return }
         guard pendingJobs.first != nil else { return }
         isProcessing = true
@@ -1308,11 +1349,36 @@ class PipelineQueue {
         }
     }
 
+    /// The end of `loadSnapshot` (PipelineQueue+Recovery.swift): resume the
+    /// restored jobs, or defer the resumption to the first user action that
+    /// reaches the queue. The deferred half lives next to
+    /// `triggerProcessing`, which consumes `deferredStaleNamingCleanup`.
+    func finishRestoredSnapshot(resumesWork: Bool) {
+        if resumesWork {
+            saveSnapshot()
+            cleanupStalePending()
+            triggerProcessing()
+        } else {
+            // The stale-name acceptance and the run wait for the first user
+            // action that reaches the queue; the deferral is consumed by its
+            // `triggerProcessing()` (see `deferredStaleNamingCleanup`).
+            deferredStaleNamingCleanup = true
+        }
+        logger.info("Restored \(self.jobs.count) jobs from snapshot")
+        // Restored jobs still waiting for names: the window, or with auto-open
+        // off a notification, since they never make the transition again. It
+        // runs for a visibility-only restore too — issue #51 asks for a
+        // pending naming job to be reachable after the launch, and the window
+        // is the reachability.
+        announceRestoredSpeakerNaming()
+    }
+
     // MARK: - Speaker Naming forwarders
 
     /// Auto-resolve pending naming items older than the user's
     /// `staleNamingTimeout` (one day unless changed); does nothing when it is
-    /// `.never`. Runs on snapshot restore.
+    /// `.never`. Runs on a snapshot restore that resumes work; a
+    /// visibility-only restore defers it to the next `triggerProcessing()`.
     func cleanupStalePending() {
         guard let maxAge = staleNamingMaxAge else { return }
         cleanupStalePending(maxAge: maxAge)
@@ -1347,8 +1413,33 @@ class PipelineQueue {
             logger.info("Snapshot save skipped: this queue was replaced")
             return
         }
+        guard !suppressesSnapshotWrites else {
+            logger.info("Snapshot save skipped: visibility-only restore holds the file")
+            return
+        }
         ensureLogDir()
-        PipelineSnapshotStore.save(jobs, to: logDir, using: snapshotWriter)
+        PipelineSnapshotStore.save(jobsWithRestoredStates(), to: logDir, using: snapshotWriter)
+    }
+
+    /// `jobs` with the states a visibility-only restore (issue #51) reset to
+    /// `.waiting` put back: the file keeps the state the quit wrote until the
+    /// job is picked up. An entry drops when its job left `.waiting` — the
+    /// run started, and the live transitions write from there on — or is
+    /// gone with the job.
+    private func jobsWithRestoredStates() -> [PipelineJob] {
+        guard !restoredInterruptedStates.isEmpty else { return jobs }
+        let parkedIDs = Set(
+            restoredInterruptedStates.keys.filter { id in
+                jobs.contains { $0.id == id && $0.state == .waiting }
+            },
+        )
+        restoredInterruptedStates = restoredInterruptedStates.filter { parkedIDs.contains($0.key) }
+        return jobs.map { job in
+            guard let interrupted = restoredInterruptedStates[job.id] else { return job }
+            var saved = job
+            saved.state = interrupted
+            return saved
+        }
     }
 
     /// Set by `PipelineController.rebuild()` on the queue it replaced. Its

@@ -95,10 +95,16 @@ extension PipelineQueue {
 
     // MARK: - Snapshot Recovery
 
-    /// Load pipeline queue from the JSON snapshot written by `saveSnapshot()`.
-    /// Resets in-progress jobs to `.waiting`, discards `.done` jobs, and drops
-    /// jobs whose `mixPath` no longer exists on disk.
-    func loadSnapshot() {
+    /// Load the JSON snapshot `saveSnapshot()` writes: resets in-progress jobs
+    /// to `.waiting`, discards `.done` jobs, drops jobs whose `mixPath` is
+    /// gone. `resumesWork: false` restores for visibility only: unstarted, no
+    /// work started, and the file keeps the saved states (issue #51).
+    func loadSnapshot(resumesWork: Bool = true) {
+        // The held span covers the whole restore: the reset below and the
+        // discards and transitions it make stay in memory, and later saves
+        // write a parked job's saved state back, not the menu's reading of it.
+        holdSnapshotWrites(!resumesWork)
+        defer { holdSnapshotWrites(false) }
         var loaded: [PipelineJob]
         do {
             // A state saved but not yet on disk is the newer one: a queue that
@@ -114,8 +120,7 @@ extension PipelineQueue {
             return
         }
 
-        // The reset below overwrites the state a job was interrupted in, which
-        // is the one field a discard record is worth reading for.
+        // The reset below overwrites the interrupted state: the one field a discard record is worth reading for.
         let interruptedStates = Dictionary(loaded.map { ($0.id, $0.state) }) { _, last in last }
 
         protocolResumeDispositions = resumeDispositions(for: loaded)
@@ -129,6 +134,7 @@ extension PipelineQueue {
             loaded[i].protocolTemplate = loaded[i].protocolTemplate ?? defaultProtocolTemplateProvider()
             switch loaded[i].state {
             case .transcribing, .diarizing, .generatingProtocol:
+                if !resumesWork { restoredInterruptedStates[loaded[i].id] = loaded[i].state }
                 loaded[i].state = .waiting
 
             default:
@@ -162,10 +168,9 @@ extension PipelineQueue {
         guard !loaded.isEmpty else {
             logger.info("Snapshot loaded but no recoverable jobs")
             // Rewrite the file, or a job discarded for good is read, discarded
-            // and logged again on every launch from here on, and the record of
-            // the loss cannot be told apart from the re-reads of it. Skipped
-            // when the in-flight rule dropped something: that job belongs to a
-            // queue still running it, whose own transitions own the file.
+            // and logged again on every launch, and the loss record cannot be
+            // told apart from the re-reads. Skipped when the in-flight rule
+            // dropped something: that job belongs to a queue still running it.
             if !droppedInFlight { saveSnapshot() }
             return
         }
@@ -195,13 +200,7 @@ extension PipelineQueue {
             updateJobState(id: jobID, to: .done)
         }
 
-        saveSnapshot()
-        cleanupStalePending()
-        logger.info("Restored \(loaded.count) jobs from snapshot")
-        triggerProcessing()
-        // Restored jobs still waiting for names: the window, or with auto-open
-        // off a notification, since they never make the transition again.
-        announceRestoredSpeakerNaming()
+        finishRestoredSnapshot(resumesWork: resumesWork)
     }
 
     /// What to do with each job that was interrupted mid-run, decided before
